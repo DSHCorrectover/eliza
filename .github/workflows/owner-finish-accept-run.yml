@@ -1,0 +1,55 @@
+name: Record the reviewed owner-finish rules
+on:
+  push:
+    branches: [codex/os-owner-finish-accept-run]
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      SOURCE: fbdacb82a07edd8937d46b8d003ad20a41f0cdb6
+      TURBO_CACHE: local:rw
+      TURBO_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: fbdacb82a07edd8937d46b8d003ad20a41f0cdb6
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: check
+          install-redis: "true"
+          install-android: "true"
+          install-chromium: "true"
+          install-os-json-java: "true"
+      - name: Build the checked-out source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          pnpm all build
+          git diff --exit-code
+      - name: Record the nine reviewed entries
+        run: |
+          pnpm accept
+          test "$(git diff --name-only)" = spec/lock.json
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          before = json.loads(subprocess.check_output(["git", "show", "HEAD:spec/lock.json"]))
+          after = json.loads(pathlib.Path("spec/lock.json").read_bytes())
+          name = "spec/os/update/updater.md"
+          old = before["specs"].pop(name)
+          new = after["specs"].pop(name)
+          assert before == after and old.keys() == new.keys()
+          changed = sorted(key for key in old if old[key] != new[key])
+          assert len(changed) == 9 and all(key.startswith("Story: Install a verified update once / ") for key in changed)
+          print("\n".join(changed))
+          PY
+          git diff --check
+          git diff --binary -- spec/lock.json > "$RUNNER_TEMP/lock.patch"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: reviewed-owner-finish-lock
+          path: ${{ runner.temp }}/lock.patch
+          if-no-files-found: error
+          retention-days: 14
