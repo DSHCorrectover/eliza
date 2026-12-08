@@ -29,8 +29,38 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE"
           pnpm all build
           git diff --exit-code
+      - name: Observe ten cold lifecycle JVM restarts
+        working-directory: packages/os
+        run: |
+          nproc
+          free -h
+          cat /proc/pressure/cpu
+          python3 - <<'PY'
+          import json, select, subprocess, time
+          with subprocess.Popen(["node", "test/drivers/os__agentService__lifecycle.ts"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as driver:
+              def answer(request, seconds):
+                  start = time.monotonic()
+                  driver.stdin.write(json.dumps(request)+"\n")
+                  driver.stdin.flush()
+                  assert select.select([driver.stdout], [], [], seconds)[0], request
+                  assert "state" in json.loads(driver.stdout.readline()), request
+                  return round((time.monotonic()-start)*1000)
+              print("Initial lifecycle load in milliseconds", answer({}, 120), flush=True)
+              print("Cold processRestarted responses in milliseconds", [answer({"event":{"type":"processRestarted"}}, 10) for _ in range(10)], flush=True)
+              driver.stdin.close()
+              assert driver.wait(timeout=10) == 0
+          PY
+      - name: Run all model drivers before the package suites
+        run: |
+          while sleep 60; do cat /proc/pressure/cpu; cat /proc/loadavg; done &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          pnpm exec node vibestack/spec.ts conformance
       - name: Record the nine reviewed entries
         run: |
+          while sleep 60; do cat /proc/pressure/cpu; cat /proc/loadavg; done &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true' EXIT
           pnpm accept
           test "$(git diff --name-only)" = spec/lock.json
           python3 - <<'PY'
